@@ -33,6 +33,7 @@ plotly==5.17.0              # Interactive charts
 # ========================================
 streamlit==1.28.0           # Dashboard and chatbot UI
 streamlit-chat==0.1.1       # Chat components for Streamlit
+pyarrow==14.0.2             # Columnar data format
 
 # ========================================
 # LLM Integration
