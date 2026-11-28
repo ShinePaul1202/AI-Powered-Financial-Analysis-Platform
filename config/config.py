@@ -37,7 +37,7 @@ DATABASE_PATH = os.path.join(DATA_DIR, "financial_data.db")
 DATABASE_URL = f"sqlite:///{DATABASE_PATH}"
 
 # Saved model locations
-GBT_MODEL_PATH = os.path.join(MODEL_DIR, "spark_gbt_model")
+GBT_MODEL_PATH = os.path.join(DATA_DIR, "models", "spark_gbt_forecaster")
 CLASSIFIER_MODEL_PATH = os.path.join(MODEL_DIR, "investment_classifier.pkl")
 
 # Create required directories if they do not exist
@@ -79,13 +79,12 @@ RANDOM_STATE = 42
 # Time series forecasting (Spark GBT)
 LOOKBACK_DAYS = 30        # 30 lags x 5 columns = 150 features
 LAG_COLUMNS = ["Close", "Open", "High", "Low", "Volume"]
-FORECAST_HORIZON = 7      # target = Close price 7 days ahead
 FORECAST_DAYS = 7         # default number of days for predict_future()
 PREDICTION_NOISE_STD = 0.01  # ~1% variation between predicted days
 
 GBT_MAX_ITER = 100
 GBT_MAX_DEPTH = 6
-GBT_STEP_SIZE = 0.1
+GBT_LEARNING_RATE = 0.1
 GBT_SUBSAMPLING_RATE = 0.8
 
 # Chronological split: 80% train / 10% validation / 10% test
@@ -105,7 +104,7 @@ MEDIUM_SCORE_THRESHOLD = 4
 
 SPARK_APP_NAME = "FinancialAnalysisPlatform"
 SPARK_MASTER = "local[*]"
-SPARK_DRIVER_MEMORY = "4g"   # use "2g" if your PC has 8 GB RAM
+SPARK_DRIVER_MEMORY = "2g"   # use "2g" if your PC has 8 GB RAM
 
 
 # ============================================================================

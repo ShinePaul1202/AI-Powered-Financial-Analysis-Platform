@@ -1,34 +1,50 @@
+
 # Virtual environment
 env/
 .venv/
+venv/
 
 # Python cache
 __pycache__/
-*.pyc
+*.py[cod]
 
 # Jupyter
 .ipynb_checkpoints/
 
-# Environment variables
+# Environment variables and secrets
 .env
+.env.*
 
 # Logs
 *.log
+logs/
 
 # IDE
 .vscode/
+.idea/
 
 # Temporary files
 temp/
 tmp/
 
-# Generated data
-data/
+# Generated data and model outputs
+data/*
 !data/.gitkeep
 
 # Database files
 *.db
+*.sqlite
+*.sqlite3
 
-# Generated models
-models/
+# Root-level generated models
+models/*
 !models/.gitkeep
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Python build files
+build/
+dist/
+*.egg-info/
