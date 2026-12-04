@@ -58,3 +58,7 @@ pytest-cov==4.1.0           # Code coverage
 jupyter==1.0.0              # Jupyter notebooks (for exploration)
 black==23.9.1               # Code formatter
 flake8==6.1.0               # Linter
+
+
+pandas-market-calendars==5.4.0
+exchange-calendars==4.2.8

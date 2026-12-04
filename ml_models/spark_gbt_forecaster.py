@@ -45,6 +45,36 @@ from config.config import (
 METRICS_PATH = os.path.join(os.path.dirname(GBT_MODEL_PATH), "gbt_metrics.json")
 
 
+def select_gbt_blend_weight(labels, gbt_predictions, baseline_predictions):
+    """Choose the GBT contribution by validation RMSE, from 0% to 100%."""
+    labels = np.asarray(labels, dtype=float)
+    gbt_predictions = np.asarray(gbt_predictions, dtype=float)
+    baseline_predictions = np.asarray(baseline_predictions, dtype=float)
+
+    if (
+        labels.ndim != 1
+        or gbt_predictions.ndim != 1
+        or baseline_predictions.ndim != 1
+        or not labels.size
+        or len(labels) != len(gbt_predictions)
+        or len(labels) != len(baseline_predictions)
+    ):
+        raise ValueError("Labels and predictions must be non-empty 1D arrays of equal length")
+    if not (
+        np.isfinite(labels).all()
+        and np.isfinite(gbt_predictions).all()
+        and np.isfinite(baseline_predictions).all()
+    ):
+        raise ValueError("Labels and predictions must contain only finite values")
+
+    weights = np.linspace(0.0, 1.0, 101)
+    blended = baseline_predictions[:, None] + weights * (
+        gbt_predictions - baseline_predictions
+    )[:, None]
+    rmse = np.sqrt(np.mean(np.square(labels[:, None] - blended), axis=0))
+    return float(weights[int(np.argmin(rmse))])
+
+
 class SparkGBTForecaster:
     """
     Time Series Forecasting using Spark MLlib Gradient Boosted Trees
@@ -75,6 +105,7 @@ class SparkGBTForecaster:
         self.forecast_days = forecast_days
         self.model = None
         self.pipeline_model = None
+        self.gbt_weight = 1.0
         # 5 columns x 30 lags = 150 feature names (also valid after load_model)
         self.feature_columns = self._feature_names()
 
@@ -215,32 +246,68 @@ class SparkGBTForecaster:
 
         # 8. Evaluate
         metrics = {}
-        test_preds = None
+        predictions = {}
         for name, part in (("train", train_df), ("val", val_df), ("test", test_df)):
             preds = self.pipeline_model.transform(part).cache()
             metrics[name] = self._score(preds)
-            if name == "test":
-                test_preds = preds
+            predictions[name] = preds
 
-        # Naive baseline: "the price in 7 days will equal the latest close"
+        # Select the GBT contribution from validation only; keep test data untouched.
+        validation = predictions["val"].select(
+            "label", "prediction", "Close_lag_1"
+        ).toPandas()
+        self.gbt_weight = select_gbt_blend_weight(
+            validation["label"].to_numpy(),
+            validation["prediction"].to_numpy(),
+            validation["Close_lag_1"].to_numpy(),
+        )
+
+        baseline_val = val_df.withColumn("prediction", col("Close_lag_1"))
+        metrics["baseline_val"] = self._score(baseline_val)
+        metrics["selected_val"] = self._score(
+            predictions["val"].withColumn(
+                "prediction",
+                col("Close_lag_1")
+                + F.lit(self.gbt_weight) * (col("prediction") - col("Close_lag_1")),
+            )
+        )
+
+        # Naive baseline: "the price in 7 days will equal the latest close".
         baseline = test_df.withColumn("prediction", col("Close_lag_1"))
         metrics["baseline_test"] = self._score(baseline)
+        metrics["selected_test"] = self._score(
+            predictions["test"].withColumn(
+                "prediction",
+                col("Close_lag_1")
+                + F.lit(self.gbt_weight) * (col("prediction") - col("Close_lag_1")),
+            )
+        )
 
         print("\n" + "=" * 62)
         print("MODEL PERFORMANCE")
         print("=" * 62)
         print(f"{'Set':<16}{'RMSE ($)':>10}{'MAE ($)':>10}{'R2':>9}{'Mean % Err':>12}")
-        labels = [("train", "Train"), ("val", "Validation"), ("test", "Test"),
-                  ("baseline_test", "Baseline (test)")]
+        labels = [
+            ("train", "GBT train"),
+            ("val", "GBT validation"),
+            ("test", "GBT test"),
+            ("baseline_val", "Baseline (val)"),
+            ("baseline_test", "Baseline (test)"),
+            ("selected_val", "Selected (val)"),
+            ("selected_test", "Selected (test)"),
+        ]
         for key, label in labels:
             m = metrics[key]
             print(f"{label:<16}{m['rmse']:>10.2f}{m['mae']:>10.2f}{m['r2']:>9.3f}{m['mean_pct_error']:>11.2f}%")
         print("Baseline = just use the latest known close as the 7-day-ahead price.")
-        print("The validation set is reported only; it was not used to tune the model.")
+        print(
+            f"Validation-selected blend: {self.gbt_weight:.2f} GBT + "
+            f"{1.0 - self.gbt_weight:.2f} baseline."
+        )
 
         # Per-ticker test results (the pooled numbers hide differences between stocks)
         per_ticker = (
-            test_preds
+            predictions["test"]
             .withColumn("_mean_label", F.avg("label").over(Window.partitionBy("Ticker")))
             .groupBy("Ticker")
             .agg(
@@ -272,6 +339,11 @@ class SparkGBTForecaster:
             "rows": rows,
             "per_ticker_test": per_ticker.to_dict(orient="records"),
             "top_features": top_features,
+            "forecast_selection": {
+                "method": "Validation RMSE grid search in 0.01 increments",
+                "gbt_weight": self.gbt_weight,
+                "baseline_weight": 1.0 - self.gbt_weight,
+            },
             "hyperparameters": {
                 "maxIter": GBT_MAX_ITER,
                 "maxDepth": GBT_MAX_DEPTH,
@@ -356,14 +428,17 @@ class SparkGBTForecaster:
             raw = float(
                 self.pipeline_model.transform(feature_row).select("prediction").first()[0]
             )
+            latest_close = series["Close"][end]
+            selected = latest_close + self.gbt_weight * (raw - latest_close)
 
             # 4. Realistic variation (~1% standard deviation)
-            price = raw * (1.0 + rng.normal(0.0, PREDICTION_NOISE_STD))
+            price = selected * (1.0 + rng.normal(0.0, PREDICTION_NOISE_STD))
 
             results.append({
                 "Ticker": ticker,
                 "Date": future_date,
                 "Model_Output": raw,
+                "Selected_Output": selected,
                 "Predicted_Close": price,
             })
 
@@ -377,6 +452,9 @@ class SparkGBTForecaster:
     def save_model(self, filepath):
         """Save trained model"""
         self.pipeline_model.write().overwrite().save(filepath)
+        selection_path = f"{filepath}.selection.json"
+        with open(selection_path, "w") as f:
+            json.dump({"gbt_weight": self.gbt_weight}, f, indent=2)
         print(f"Model saved: {filepath}")
 
     def load_model(self, filepath):
@@ -384,6 +462,17 @@ class SparkGBTForecaster:
         from pyspark.ml import PipelineModel
         self.pipeline_model = PipelineModel.load(filepath)
         self.model = self.pipeline_model.stages[-1]
+        selection_path = f"{filepath}.selection.json"
+        if os.path.exists(selection_path):
+            with open(selection_path) as f:
+                selection = json.load(f)
+            weight = selection["gbt_weight"]
+            if not isinstance(weight, (int, float)) or not np.isfinite(weight) or not 0 <= weight <= 1:
+                raise ValueError(f"Invalid GBT blend weight in {selection_path}: {weight!r}")
+            self.gbt_weight = float(weight)
+        else:
+            self.gbt_weight = 1.0
+            print("No blend settings found; using the pure GBT model.")
         print(f"Model loaded: {filepath}")
 
 
